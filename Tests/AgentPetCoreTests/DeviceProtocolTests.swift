@@ -249,8 +249,17 @@ final class DeviceProtocolTests: XCTestCase {
         let o = try json(msg)
         XCTAssertEqual(Set(o.keys), ["type", "items", "selectedId"])
         let item = try XCTUnwrap((o["items"] as? [[String: Any]])?.first)
-        XCTAssertEqual(Set(item.keys), ["id", "name", "assetHash"])
-        XCTAssertEqual(item["assetHash"] as? String, "")
+        // Hashes are left out until the assets are converted.
+        XCTAssertEqual(Set(item.keys), ["id", "name"])
+    }
+
+    func testPetsCarryAssetHashesOnceKnown() throws {
+        let o = try json(DeviceProtocol.pets(
+            [.init(id: "fox", name: "Fox", assetHash: "0123456789abcdef", thumbHash: "fedcba9876543210")],
+            selectedID: "fox"))
+        let item = try XCTUnwrap((o["items"] as? [[String: Any]])?.first)
+        XCTAssertEqual(item["assetHash"] as? String, "0123456789abcdef")
+        XCTAssertEqual(item["thumbHash"] as? String, "fedcba9876543210")
     }
 
     func testPetsWithoutSelectionSendEmptyID() throws {
@@ -313,6 +322,13 @@ final class DeviceProtocolTests: XCTestCase {
         XCTAssertEqual(decode(#"{"type":"set_setting","key":"animationFPS","value":12}"#),
                        .setSetting(key: "animationFPS", value: .int(12)))
         XCTAssertEqual(decode(#"{"type":"pet_tap"}"#), .petTap)
+        XCTAssertEqual(decode(#"{"type":"request_asset","kind":"pack","id":"p0123456789abcdef","hash":"00ff"}"#),
+                       .requestAsset(kind: .pack, id: "p0123456789abcdef", hash: "00ff"))
+        XCTAssertEqual(decode(#"{"type":"request_asset","kind":"thumb","id":"p1","hash":"h"}"#),
+                       .requestAsset(kind: .thumb, id: "p1", hash: "h"))
+        XCTAssertEqual(decode(#"{"type":"request_asset","kind":"sheet","id":7}"#),
+                       .requestAsset(kind: nil, id: nil, hash: nil))
+        XCTAssertEqual(decode(#"{"type":"request_asset"}"#)?.typeName, "request_asset")
     }
 
     func testDecodesUnknownTypesAndBadFieldsTolerantly() {

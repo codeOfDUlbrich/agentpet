@@ -14,6 +14,12 @@ import Network
 /// `sendStallTimeout` is closed. A device that sends more than
 /// `maxMessagesPerSecond` messages is closed too.
 ///
+/// Sprite assets (`sendAsset`) go out as binary chunks through the same
+/// single-send pipe: one transfer per device at a time, and pending JSON
+/// messages are sent before the next chunk, so state is never held up by more
+/// than one chunk. Per device at most one pack and `maxQueuedThumbs` thumbnails
+/// wait; duplicates are dropped, and a device that goes away drops its transfers.
+///
 /// The request path is not checked: Network.framework's WebSocket server
 /// protocol does not expose the HTTP request line (its client-request handler
 /// sees only subprotocols and headers), so a device may connect on any path.
@@ -48,6 +54,20 @@ public final class DeviceBridgeServer: @unchecked Sendable {
     /// One LAN host cannot take every slot (a device needs one; two allows a reconnect overlap).
     static let maxClientsPerHost = 2
     static let maxMessagesPerSecond = 20
+    static let maxQueuedThumbs = 12
+
+    /// One blob on its way to a device, sent chunk by chunk.
+    private struct AssetTransfer {
+        let kind: DeviceAssets.Kind
+        let idBytes: [UInt8]
+        let hashBytes: [UInt8]
+        let blob: Data
+        var offset = 0
+
+        func same(as other: AssetTransfer) -> Bool {
+            kind == other.kind && idBytes == other.idBytes && hashBytes == other.hashBytes
+        }
+    }
 
     /// Only touched on `queue`, like the server itself.
     private final class Client: @unchecked Sendable {
@@ -57,6 +77,9 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         /// The newest unsent message of each kind.
         var pending: [DeviceProtocol.HostKind: Data] = [:]
         var sending = false
+        var transfer: AssetTransfer?
+        var queuedPack: AssetTransfer?
+        var queuedThumbs: [AssetTransfer] = []
         var stallTimer: DispatchWorkItem?
         var rateWindowStart: TimeInterval = 0
         var rateWindowCount = 0
@@ -181,6 +204,38 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         }
     }
 
+    /// Queues a blob for the greeted device at `peer` (as passed to `onMessage`).
+    /// Ignored when that device is gone, the same blob is already sent or
+    /// queued, the id is empty or over `DeviceAssets.maxIDBytes`, or the hash is
+    /// not 16 ASCII characters. A new pack replaces a queued one, and a running
+    /// pack transfer too: that one stops and the new pack starts at offset 0
+    /// (the device drops the old one when it sees the new offset-0 chunk).
+    /// Thumbnails past `maxQueuedThumbs` are dropped (the device asks again).
+    public func sendAsset(_ kind: DeviceAssets.Kind, id: String, hash: String, blob: Data, to peer: String) {
+        let idBytes = Array(id.utf8), hashBytes = Array(hash.utf8)
+        guard !blob.isEmpty, !idBytes.isEmpty, idBytes.count <= DeviceAssets.maxIDBytes, hashBytes.count == 16
+        else { return }
+        let job = AssetTransfer(kind: kind, idBytes: idBytes, hashBytes: hashBytes, blob: blob)
+        queue.async {
+            guard let client = self.clients.values.first(where: { $0.greeted && $0.peer == peer }) else { return }
+            let busy = [client.transfer, client.queuedPack].compactMap { $0 } + client.queuedThumbs
+            guard !busy.contains(where: { $0.same(as: job) }) else { return }
+            switch kind {
+            case .pack:
+                if client.transfer?.kind == .pack {
+                    client.transfer = job   // the next chunk is the new pack's offset 0
+                    client.queuedPack = nil
+                } else {
+                    client.queuedPack = job
+                }
+            case .thumb:
+                guard client.queuedThumbs.count < Self.maxQueuedThumbs else { return }
+                client.queuedThumbs.append(job)
+            }
+            self.pump(client)
+        }
+    }
+
     // MARK: - Queue-confined
 
     private func listenerChanged(_ state: NWListener.State) {
@@ -298,11 +353,39 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         pump(client)
     }
 
-    /// Sends the next pending message (in full-set order) once the previous one is done.
+    /// Sends the next pending message (in full-set order) once the previous one
+    /// is done; with none pending, the next asset chunk.
     private func pump(_ client: Client) {
-        guard !client.sending,
-              let kind = DeviceProtocol.HostKind.allCases.first(where: { client.pending[$0] != nil }),
-              let data = client.pending.removeValue(forKey: kind) else { return }
+        guard !client.sending else { return }
+        if let kind = DeviceProtocol.HostKind.allCases.first(where: { client.pending[$0] != nil }),
+           let data = client.pending.removeValue(forKey: kind) {
+            send(data, opcode: .text, to: client)
+        } else if let chunk = nextChunk(client) {
+            send(chunk, opcode: .binary, to: client)
+        }
+    }
+
+    /// The next chunk of the current transfer, starting the next queued one
+    /// (the pack first) when none is running.
+    private func nextChunk(_ client: Client) -> Data? {
+        if client.transfer == nil {
+            if let pack = client.queuedPack {
+                client.transfer = pack
+                client.queuedPack = nil
+            } else if !client.queuedThumbs.isEmpty {
+                client.transfer = client.queuedThumbs.removeFirst()
+            }
+        }
+        guard var t = client.transfer else { return nil }
+        let payload = DeviceAssets.chunkPayloadSize(idLength: t.idBytes.count)
+        let chunk = DeviceAssets.chunk(kind: t.kind, idBytes: t.idBytes, hashBytes: t.hashBytes,
+                                       blob: t.blob, offset: t.offset, payload: payload)
+        t.offset += payload
+        client.transfer = t.offset < t.blob.count ? t : nil
+        return chunk
+    }
+
+    private func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode, to client: Client) {
         client.sending = true
         let stall = DispatchWorkItem { [weak self, weak client] in
             guard let self, let client, client.sending else { return }
@@ -312,7 +395,7 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         client.stallTimer = stall
         queue.asyncAfter(deadline: .now() + sendStallTimeout, execute: stall)
 
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let meta = NWProtocolWebSocket.Metadata(opcode: opcode)
         let context = NWConnection.ContentContext(identifier: "device", metadata: [meta])
         client.connection.send(content: data, contentContext: context, isComplete: true,
                                completion: .contentProcessed { [weak self, weak client] error in

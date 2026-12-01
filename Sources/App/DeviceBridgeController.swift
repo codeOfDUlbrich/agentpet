@@ -11,6 +11,14 @@ import AgentPetCore
 /// read what is pushed. Agent messages, session ids and titles are never sent;
 /// project names only with `shareProjects` on.
 ///
+/// Sprites (`DeviceSpriteExporter`, `DeviceAssetCache`): converted off the
+/// main actor, one at a time. Every pet's thumbnail is converted up front;
+/// packs only for the selected pet and for packs a device asks for, and only
+/// while a device is connected. Pack blobs are kept in a byte-bounded LRU. A
+/// pet's last good hashes stay in the pet list while a newer version
+/// converts. A device asks for a blob with `request_asset` (a read, so served
+/// before pairing) and gets it only for the hash the list carries.
+///
 /// Read-only: commands from a device (`select_pet`, `set_setting`, `pet_tap`)
 /// are decoded and logged but NOT applied. There is no authentication between
 /// host and device yet, so applying them would let any peer on the LAN change
@@ -61,6 +69,15 @@ final class DeviceBridgeController: ObservableObject {
     private var retryAttempt = 0
     private var retryTask: Task<Void, Never>?
 
+    private var assets = DeviceAssetCache()
+    /// The one conversion running, if any, and its token (a stopped or
+    /// replaced conversion's result is dropped).
+    private var assetTask: Task<Void, Never>?
+    private var assetToken = 0
+    /// The keys the running conversion was started with (they hold the pack's
+    /// image, so they stay on the main actor).
+    private var assetJobKey: (thumb: DeviceAssetKey, pack: DeviceAssetKey)?
+
     /// Starts the bridge when it is enabled (called at launch and on the toggle).
     func start() {
         guard enabled, server == nil else { return }
@@ -75,6 +92,11 @@ final class DeviceBridgeController: ObservableObject {
         server?.stop()
         server = nil
         observers.removeAll()
+        assetTask?.cancel()
+        assetTask = nil
+        assetJobKey = nil
+        assetToken += 1
+        assets = DeviceAssetCache()
         status = .init(phase: .stopped, devices: 0)
     }
 
@@ -116,7 +138,9 @@ final class DeviceBridgeController: ObservableObject {
 
     private func serverStatusChanged(_ newStatus: DeviceBridgeServer.Status, from source: DeviceBridgeServer) {
         guard source === server else { return }   // a stopped or replaced server
+        let deviceArrived = status.devices == 0 && newStatus.devices > 0
         status = newStatus
+        if deviceArrived { schedulePush() }   // packs are only converted while a device is connected
         switch newStatus.phase {
         case .listening:
             retryAttempt = 0
@@ -156,6 +180,7 @@ final class DeviceBridgeController: ObservableObject {
             sound.$waitingEnabled.map { _ in }.eraseToAnyPublisher(),
             sound.$doneEnabled.map { _ in }.eraseToAnyPublisher(),
             ProjectNameStore.shared.$names.map { _ in }.eraseToAnyPublisher(),
+            PetBindingsStore.shared.objectWillChange.map { _ in }.eraseToAnyPublisher(),
             Timer.publish(every: Self.clockRefresh, on: .main, in: .common).autoconnect()
                 .map { _ in }.eraseToAnyPublisher(),
         ]
@@ -191,8 +216,12 @@ final class DeviceBridgeController: ObservableObject {
 
         petIDsByDeviceID = Dictionary(
             store.packs.map { (DeviceProtocol.devicePetID($0.id), $0.id) }, uniquingKeysWith: { first, _ in first })
+        assets.prune(keeping: Set(store.packs.map(\.id)))
         server.publish(.pets, DeviceProtocol.encode(DeviceProtocol.pets(
-            store.packs.map { DevicePetsMessage.Item(id: $0.id, name: store.displayName(for: $0.id)) },
+            store.packs.map { pack in
+                DevicePetsMessage.Item(id: pack.id, name: store.displayName(for: pack.id),
+                                       assetHash: assets.packHash(pack.id), thumbHash: assets.thumbHash(pack.id))
+            },
             selectedID: pet.selectedPetID)))
         server.publish(.settings, DeviceProtocol.encode(DeviceProtocol.settings(
             animationsEnabled: pet.animationsEnabled,
@@ -206,6 +235,89 @@ final class DeviceBridgeController: ObservableObject {
             petID: petID, mood: home.mood, displayedLine: home.chatLine, sessions: sessions,
             multiAgentBubble: BubbleSettings.shared.multiAgentBubbleEnabled,
             shareProjects: shareProjects, projectNames: ProjectNameStore.shared.names)))
+        convertNextAssets()
+    }
+
+    // MARK: - Sprite assets
+
+    /// The thumbnail and pack keys of a pack under the current bindings.
+    private func assetKeys(_ pack: ImagePetPack) -> (thumb: DeviceAssetKey, pack: DeviceAssetKey)? {
+        guard let source = pack.clips.first?.first else { return nil }
+        let bindings = PetBindingsStore.shared
+        let clips = DeviceAssets.moodOrder.map {
+            bindings.clipIndex(packId: pack.id, clipCount: pack.clipCount, mood: $0)
+        }
+        return (DeviceAssetKey(source: source, clips: [clips[0]]), DeviceAssetKey(source: source, clips: clips))
+    }
+
+    /// Starts the next conversion `DeviceAssetCache.nextJob` picks, if none runs.
+    private func convertNextAssets() {
+        guard server != nil, assetTask == nil else { return }
+        let packs = ImagePetStore.shared.packs
+        var keys: [String: (thumb: DeviceAssetKey, pack: DeviceAssetKey)] = [:]
+        for pack in packs { keys[pack.id] = assetKeys(pack) }
+        guard let job = assets.nextJob(order: packs.map(\.id), keys: keys,
+                                       selected: PetController.shared.selectedPetID,
+                                       devicesConnected: status.devices > 0) else { return }
+        let id: String
+        switch job { case .thumb(let i), .pack(let i): id = i }
+        guard let pack = ImagePetStore.shared.pack(id: id), let key = keys[id] else { return }
+        let source = DeviceSpriteExporter.Clips(
+            clips: pack.clips.map { $0.compactMap { $0.cgImage(forProposedRect: nil, context: nil, hints: nil) } })
+        assetToken += 1
+        assetJobKey = key
+        let token = assetToken
+        let idleClip = key.thumb.clips[0], moodClips = key.pack.clips
+        assetTask = Task.detached(priority: .utility) {
+            let blob: DeviceBlob?
+            switch job {
+            case .thumb: blob = DeviceSpriteExporter.thumb(source, idleClip: idleClip)
+            case .pack: blob = DeviceSpriteExporter.pack(source, moodClips: moodClips)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                DeviceBridgeController.shared.assetConverted(job, blob: blob, token: token)
+            }
+        }
+    }
+
+    private func assetConverted(_ job: DeviceAssetCache.Job, blob: DeviceBlob?, token: Int) {
+        guard token == assetToken, let key = assetJobKey else { return }
+        assetTask = nil
+        assetJobKey = nil
+        switch job {
+        case .thumb(let id):
+            if blob == nil { NSLog("[AgentPet] device bridge: could not convert the thumbnail of %@", id) }
+            assets.thumbConverted(id, key: key.thumb, blob: blob)
+        case .pack(let id):
+            if blob == nil { NSLog("[AgentPet] device bridge: could not convert the sprites of %@", id) }
+            if let blob {
+                for r in assets.packConverted(id, key: key.pack, blob: blob) {
+                    server?.sendAsset(.pack, id: r.deviceID, hash: r.hash, blob: blob.data, to: r.peer)
+                }
+            } else {
+                _ = assets.packConverted(id, key: key.pack, blob: nil)
+            }
+        }
+        schedulePush()   // sends new hashes and starts the next conversion
+    }
+
+    /// Serves a blob when the device names a known pet and the hash the pet list carries.
+    private func serveAsset(kind: DeviceAssets.Kind?, id: String?, hash: String?, to peer: String) {
+        guard let kind, let id, let hash, let server,
+              let petID = petIDsByDeviceID[id], let pack = ImagePetStore.shared.pack(id: petID) else { return }
+        switch kind {
+        case .thumb:
+            if let blob = assets.thumbBlob(petID, hash: hash) {
+                server.sendAsset(.thumb, id: id, hash: hash, blob: blob, to: peer)
+            }
+        case .pack:
+            switch assets.requestPack(petID, hash: hash, currentKey: assetKeys(pack)?.pack, peer: peer, deviceID: id) {
+            case .send(let blob): server.sendAsset(.pack, id: id, hash: hash, blob: blob, to: peer)
+            case .wait: convertNextAssets()
+            case .ignore: break   // stale: the device asks again after the next pet list
+            }
+        }
     }
 
     private func received(_ message: DeviceMessage, from peer: String) {
@@ -213,6 +325,8 @@ final class DeviceBridgeController: ObservableObject {
         case .hello(let proto, let deviceID):
             NSLog("[AgentPet] device bridge: %@ connected (device %@, protocol %@)",
                   peer, String((deviceID ?? "?").prefix(32)), proto.map(String.init) ?? "?")
+        case .requestAsset(let kind, let id, let hash):
+            serveAsset(kind: kind, id: id, hash: hash, to: peer)
         default:
             // Read-only until host/device authentication exists: any LAN peer can
             // connect, so a command is never applied, only logged (type only).

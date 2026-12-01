@@ -166,7 +166,7 @@ public enum DeviceProtocol {
         return DevicePetsMessage(
             items: list.map {
                 DevicePetsMessage.Item(id: devicePetID($0.id), name: clip($0.name, maxBytes: nameBytes),
-                                       assetHash: $0.assetHash)
+                                       assetHash: $0.assetHash, thumbHash: $0.thumbHash)
             },
             selectedId: selectedID.map(devicePetID) ?? "")
     }
@@ -255,13 +255,16 @@ public struct DevicePetsMessage: Codable, Equatable, Sendable {
     public struct Item: Codable, Equatable, Sendable {
         public var id: String
         public var name: String
-        /// Hash of the pet's sprite assets, for the device's asset cache (P2; empty for now).
-        public var assetHash: String
+        /// Hashes of the pet's pack and thumbnail blobs (`DeviceAssets.hash`), for
+        /// the device's asset cache. Left out of the JSON until they are computed.
+        public var assetHash: String?
+        public var thumbHash: String?
 
-        public init(id: String, name: String, assetHash: String = "") {
+        public init(id: String, name: String, assetHash: String? = nil, thumbHash: String? = nil) {
             self.id = id
             self.name = name
             self.assetHash = assetHash
+            self.thumbHash = thumbHash
         }
     }
 
@@ -295,6 +298,9 @@ public enum DeviceMessage: Equatable, Sendable {
     case selectPet(id: String?)
     case setSetting(key: String?, value: SettingValue?)
     case petTap
+    /// A read: the device asks for a pet's pack or thumbnail blob. `kind` is nil
+    /// unless it is "pack" or "thumb"; `id` is a device pet id.
+    case requestAsset(kind: DeviceAssets.Kind?, id: String?, hash: String?)
     /// The type, clipped to 32 bytes.
     case unknown(type: String)
 
@@ -305,6 +311,7 @@ public enum DeviceMessage: Equatable, Sendable {
         case .selectPet: return "select_pet"
         case .setSetting: return "set_setting"
         case .petTap: return "pet_tap"
+        case .requestAsset: return "request_asset"
         case .unknown(let type): return type
         }
     }
@@ -322,6 +329,9 @@ public enum DeviceMessage: Equatable, Sendable {
             return .setSetting(key: o["key"] as? String, value: settingValue(o["value"]))
         case "pet_tap":
             return .petTap
+        case "request_asset":
+            return .requestAsset(kind: (o["kind"] as? String).flatMap(DeviceAssets.Kind.init(wireName:)),
+                                 id: o["id"] as? String, hash: o["hash"] as? String)
         default:
             return .unknown(type: DeviceProtocol.clip(type, maxBytes: DeviceProtocol.typeNameBytes))
         }
