@@ -528,3 +528,14 @@
 "Limit" = "额度";
 "Search projects" = "搜索项目";
 "No matching projects." = "没有匹配的项目。";
+
+/* Desk device (local network bridge) */
+"Desk device" = "桌面设备";
+"Show the pet on a desk device" = "在桌面设备上显示宠物";
+"Any device on your local network can see the pet's state and stats (and project names, if shared below). Pairing comes in a later version. Devices cannot change anything here." = "本地网络中的任何设备都能看到宠物的状态和数据（如果在下方开启共享，还包括项目名称）。配对功能将在后续版本提供。设备无法更改这里的任何设置。";
+"Share project names" = "共享项目名称";
+"Show which project each agent works on. Visible to any device on your local network." = "显示每个 agent 正在处理的项目。本地网络中的任何设备都能看到。";
+"Starting…" = "正在启动…";
+"Listening on port %d · %d connected" = "正在监听端口 %d · 已连接 %d 台";
+"Waiting for the network: %@" = "正在等待网络：%@";
+"Not listening, retrying: %@" = "未能监听，正在重试：%@";

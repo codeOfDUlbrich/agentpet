@@ -49,8 +49,14 @@
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>AgentPet brings the terminal running an agent to the front when you click its bubble row.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_agentpet._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT License</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>AgentPet shows your pet on desk devices on your local network when you turn on Desk device in Settings.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>SUEnableAutomaticChecks</key>

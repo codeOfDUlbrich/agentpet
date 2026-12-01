@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NativeUsageProbe.shared.start()
         CareSyncController.shared.start()
         BreakReminderController.shared.start()
+        DeviceBridgeController.shared.start()   // no-op unless enabled in Settings
         SettingsModel.shared.migrateInstalledHooksIfNeeded()
         SettingsModel.shared.repairStaleHookPathsIfNeeded()
         updater = UpdaterController.shared

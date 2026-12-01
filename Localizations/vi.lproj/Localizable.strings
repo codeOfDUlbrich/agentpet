@@ -529,3 +529,14 @@
 "Limit" = "Hạn mức";
 "Search projects" = "Tìm project";
 "No matching projects." = "Không có project nào khớp.";
+
+/* Desk device (local network bridge) */
+"Desk device" = "Thiết bị để bàn";
+"Show the pet on a desk device" = "Hiện pet trên thiết bị để bàn";
+"Any device on your local network can see the pet's state and stats (and project names, if shared below). Pairing comes in a later version. Devices cannot change anything here." = "Mọi thiết bị trong mạng nội bộ đều xem được trạng thái và chỉ số của pet (và tên dự án, nếu bật chia sẻ bên dưới). Ghép đôi sẽ có ở phiên bản sau. Thiết bị không thể thay đổi gì ở đây.";
+"Share project names" = "Chia sẻ tên dự án";
+"Show which project each agent works on. Visible to any device on your local network." = "Hiện dự án mà mỗi agent đang làm. Mọi thiết bị trong mạng nội bộ đều xem được.";
+"Starting…" = "Đang khởi động…";
+"Listening on port %d · %d connected" = "Đang lắng nghe ở cổng %d · %d đã kết nối";
+"Waiting for the network: %@" = "Đang chờ mạng: %@";
+"Not listening, retrying: %@" = "Không lắng nghe được, đang thử lại: %@";

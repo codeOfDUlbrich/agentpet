@@ -245,6 +245,7 @@ private struct GeneralTab: View {
     @ObservedObject private var sound = SoundSettings.shared
     @ObservedObject private var appLang = AppLanguage.shared
     @ObservedObject private var breaks = BreakReminderSettings.shared
+    @ObservedObject private var deviceBridge = DeviceBridgeController.shared
     // Local mirror of the system login-item state so the toggle re-renders
     // reliably (the SMAppService status isn't observable on its own).
     @State private var launchAtLogin = LoginItem.isEnabled
@@ -306,6 +307,33 @@ private struct GeneralTab: View {
                 }
                 .disabled(!pet.animationsEnabled)
                 .opacity(pet.animationsEnabled ? 1 : 0.5)
+            }
+
+            Section("Desk device") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show the pet on a desk device")
+                        Text("Any device on your local network can see the pet's state and stats (and project names, if shared below). Pairing comes in a later version. Devices cannot change anything here.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if deviceBridge.enabled {
+                            Text(deviceBridgeStatus)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    ColorSwitch(isOn: $deviceBridge.enabled)
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Share project names")
+                        Text("Show which project each agent works on. Visible to any device on your local network.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    ColorSwitch(isOn: $deviceBridge.shareProjects)
+                }
+                .disabled(!deviceBridge.enabled)
+                .opacity(deviceBridge.enabled ? 1 : 0.5)
             }
 
             Section("Break reminder") {
@@ -420,6 +448,21 @@ private struct GeneralTab: View {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(v) (\(b))"
+    }
+
+    private var deviceBridgeStatus: String {
+        let s = deviceBridge.status
+        switch s.phase {
+        case .stopped, .starting:
+            return NSLocalizedString("Starting…", comment: "desk device bridge status")
+        case .listening(let port):
+            return String(format: NSLocalizedString("Listening on port %d · %d connected", comment: "desk device bridge status"),
+                          Int(port), s.devices)
+        case .waiting(let reason):
+            return String(format: NSLocalizedString("Waiting for the network: %@", comment: "desk device bridge status"), reason)
+        case .failed(let reason):
+            return String(format: NSLocalizedString("Not listening, retrying: %@", comment: "desk device bridge status"), reason)
+        }
     }
 
     private var notificationTitle: String {

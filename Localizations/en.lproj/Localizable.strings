@@ -528,3 +528,15 @@
 "Limit" = "Limit";
 "Search projects" = "Search projects";
 "No matching projects." = "No matching projects.";
+
+
+/* Desk device (local network bridge) */
+"Desk device" = "Desk device";
+"Show the pet on a desk device" = "Show the pet on a desk device";
+"Any device on your local network can see the pet's state and stats (and project names, if shared below). Pairing comes in a later version. Devices cannot change anything here." = "Any device on your local network can see the pet's state and stats (and project names, if shared below). Pairing comes in a later version. Devices cannot change anything here.";
+"Share project names" = "Share project names";
+"Show which project each agent works on. Visible to any device on your local network." = "Show which project each agent works on. Visible to any device on your local network.";
+"Starting…" = "Starting…";
+"Listening on port %d · %d connected" = "Listening on port %d · %d connected";
+"Waiting for the network: %@" = "Waiting for the network: %@";
+"Not listening, retrying: %@" = "Not listening, retrying: %@";

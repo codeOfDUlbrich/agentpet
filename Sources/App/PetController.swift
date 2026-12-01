@@ -68,7 +68,7 @@ final class PetController: ObservableObject {
     static let presets: [(String, Double)] = [("S", 84), ("M", 120), ("L", 168)]
 
     private var lastResolved: PetMood = .idle
-    private var latestSessions: [AgentSession] = []
+    private(set) var latestSessions: [AgentSession] = []
 
     /// Number of active agent lines currently shown; drives window height.
     @Published private(set) var chatLineCount: Int = 0
@@ -459,11 +459,18 @@ final class PetController: ObservableObject {
             lastMoodByKey[spec.key] = spec.mood
         }
 
+        var homeState: PetWindowController.WindowState?
         PetWindowController.shared.sync(specs: specs) { [weak self] spec in
-            self?.windowState(for: spec)
+            let state = self?.windowState(for: spec)
                 ?? PetWindowController.WindowState(petID: spec.petID, mood: spec.mood,
                                                    sessions: [], count: spec.count, chatLine: "")
+            if spec.key == PetWindowPlanner.defaultKey { homeState = state }
+            return state
         }
+        // Desk devices mirror the home pet; in Split mode without a home window,
+        // the aggregate pet.
+        DeviceBridgeController.shared.homeStateChanged(homeState ?? PetWindowController.WindowState(
+            petID: selectedPetID, mood: mood, sessions: activeAgentSessions, count: chatLineCount, chatLine: chatLine))
     }
 
     /// Resolves the displayed state for one planned window.
