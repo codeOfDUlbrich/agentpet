@@ -45,6 +45,8 @@ public final class DeviceBridgeServer: @unchecked Sendable {
     /// Device messages are tiny commands; anything larger is refused by the framer.
     static let maxMessageSize = 4 * 1024
     static let maxClients = 8
+    /// One LAN host cannot take every slot (a device needs one; two allows a reconnect overlap).
+    static let maxClientsPerHost = 2
     static let maxMessagesPerSecond = 20
 
     /// Only touched on `queue`, like the server itself.
@@ -62,6 +64,12 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         init(connection: NWConnection) { self.connection = connection }
 
         var peer: String { "\(connection.endpoint)" }
+        var host: String? { Self.host(of: connection.endpoint) }
+
+        static func host(of endpoint: NWEndpoint) -> String? {
+            if case .hostPort(let host, _) = endpoint { return "\(host)" }
+            return nil
+        }
     }
 
     private let port: UInt16
@@ -111,6 +119,14 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = Self.maxMessageSize
+        // Browsers always send Origin on a WebSocket upgrade; devices (ESP-IDF
+        // transport_ws) never do. Refusing it stops any web page the user visits
+        // from opening ws://<this Mac>:47629 and reading the pet state.
+        ws.setClientRequestHandler(queue) { _, headers in
+            let fromBrowser = headers.contains { $0.name.caseInsensitiveCompare("Origin") == .orderedSame }
+            if fromBrowser { NSLog("[AgentPet] device bridge: refused a browser connection (Origin header)") }
+            return NWProtocolWebSocket.Response(status: fromBrowser ? .reject : .accept, subprotocol: nil)
+        }
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
 
         let endpointPort = port == 0 ? NWEndpoint.Port.any : NWEndpoint.Port(rawValue: port) ?? .any
@@ -186,6 +202,13 @@ public final class DeviceBridgeServer: @unchecked Sendable {
         guard clients.count < Self.maxClients else {
             NSLog("[AgentPet] device bridge: %d devices connected already, refusing %@",
                   Self.maxClients, "\(connection.endpoint)")
+            connection.cancel()
+            return
+        }
+        if let host = Client.host(of: connection.endpoint),
+           clients.values.filter({ $0.host == host }).count >= Self.maxClientsPerHost {
+            NSLog("[AgentPet] device bridge: %@ already has %d connections, refusing",
+                  host, Self.maxClientsPerHost)
             connection.cancel()
             return
         }

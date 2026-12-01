@@ -198,18 +198,42 @@ final class DeviceBridgeServerTests: XCTestCase {
         XCTAssertLessThan(seconds, 2)
     }
 
-    func testConnectionsBeyondTheCapAreRefused() async throws {
+    func testConnectionsBeyondThePerHostCapAreRefused() async throws {
         let (server, rec) = try await startServer()
         defer { server.stop() }
 
-        let held = try (0..<DeviceBridgeServer.maxClients).map { _ in try rawConnect(rec.port) }
+        let held = try (0..<DeviceBridgeServer.maxClientsPerHost).map { _ in try rawConnect(rec.port) }
         defer { held.forEach { close($0) } }
         try? await Task.sleep(nanoseconds: 200_000_000)   // let the server accept them
 
         let extra = try rawConnect(rec.port)
         defer { close(extra) }
-        let seconds = try XCTUnwrap(secondsUntilClosed(extra), "the ninth connection must be closed")
+        let seconds = try XCTUnwrap(secondsUntilClosed(extra), "a connection over the per-host cap must be closed")
         XCTAssertLessThan(seconds, 1, "refused at once, not after the hello timeout")
+    }
+
+    func testBrowserUpgradeWithOriginIsRejected() async throws {
+        let (server, rec) = try await startServer()
+        defer { server.stop() }
+        publishSample(server)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        let session = URLSession(configuration: config)
+        sessions.append(session)
+        var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(rec.port)\(DeviceProtocol.path)")!)
+        request.setValue("https://evil.example", forHTTPHeaderField: "Origin")
+        let task = session.webSocketTask(with: request)
+        task.resume()
+        defer { task.cancel(with: .goingAway, reason: nil) }
+
+        try? await task.send(.string(hello))
+        do {
+            _ = try await receiveObject(task)
+            XCTFail("a connection with an Origin header must get no state")
+        } catch {}
+        XCTAssertEqual(rec.devices, 0)
+        XCTAssertEqual(rec.messages, [])
     }
 
     func testFloodingDeviceIsDisconnected() async throws {
